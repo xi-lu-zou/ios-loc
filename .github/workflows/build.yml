@@ -50,5 +50,5 @@ jobs:
           if (gh release view $tag --json tagName 2>$null) {
             gh release upload $tag $installer --clobber
           } else {
-            gh release create $tag $installer --title "定位助手 $ver" --notes "iPhone 改定位：地图上搜地址、点选位置，确认后改定位；点了“恢复真实定位”才恢复。"
+            gh release create $tag $installer --title "定位助手 $ver" --notes "iPhone 改定位：地图上搜地址、点选位置，确认后改定位；只有点了恢复真实定位才会恢复。"
           }
