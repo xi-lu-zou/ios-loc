@@ -22,6 +22,7 @@ import math
 import os
 import queue
 import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -33,6 +34,7 @@ from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
 
 from ios_loc import (
+    APP_VERSION,
     INSTALL_CMD,
     PMD3,
     cmd_clear,
@@ -425,7 +427,7 @@ class MapWindow:
 
     def __init__(self, root):
         self.root = root
-        self.root.title("iPhone 改定位 · 地图模式")
+        self.root.title(f"iPhone 改定位 · 地图模式 v{APP_VERSION}")
         self.root.geometry("1000x780")
         self.root.minsize(860, 640)
         self.root.configure(bg="#f2f4f7")
@@ -444,6 +446,8 @@ class MapWindow:
         self._last_search_at = 0.0
         self.controller = LocationController(self._on_location_state)
         self._closing = False
+        self._updating = False
+        self._update_queue = queue.Queue()
         prune_tile_cache()
 
         # -- 搜索行 --------------------------------------------------------
@@ -520,6 +524,10 @@ class MapWindow:
         self.restore_button.pack(side="left", padx=8)
         tk.Button(buttons, text="关闭", font=("Microsoft YaHei", 10),
                   command=self.on_close).pack(side="right")
+        self.update_button = tk.Button(buttons, text="检查更新",
+                                       font=("Microsoft YaHei", 10),
+                                       command=self._on_check_update)
+        self.update_button.pack(side="right", padx=(0, 8))
         tk.Label(buttons, text="定位只在你点了“恢复真实定位”后才恢复。",
                  bg="#f2f4f7", fg="#64748b",
                  font=("Microsoft YaHei", 9)).pack(side="right", padx=(0, 12))
@@ -577,6 +585,12 @@ class MapWindow:
             except queue.Empty:
                 break
             self._on_search_done(query, results, error)
+        while True:
+            try:
+                event, payload = self._update_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._on_update_event(event, payload)
         self.root.after(100, self._pump_ui_queue)
 
     # -- 搜索 ---------------------------------------------------------------
@@ -701,6 +715,94 @@ class MapWindow:
             if code is not None:
                 self.controller.note_proc_exited(code)
         self.root.after(1000, self._poll_location)
+
+    # -- 检查更新 -----------------------------------------------------------
+    def _reset_update_button(self):
+        self._updating = False
+        if self.update_button.winfo_exists():
+            self.update_button.configure(text="检查更新", state="normal")
+
+    def _on_check_update(self):
+        if self._updating:
+            return
+        if self.controller.state in ("starting", "active"):
+            self._refresh_status("定位正在生效，先点“恢复真实定位”再检查更新。", "failed")
+            messagebox.showinfo(
+                "检查更新", "定位正在生效，先点“恢复真实定位”再检查更新。",
+                parent=self.root)
+            return
+        self._updating = True
+        self.update_button.configure(text="正在检查", state="disabled")
+
+        def check():
+            from app_update import latest_update
+            try:
+                self._update_queue.put(("checked", latest_update(APP_VERSION)))
+            except Exception as error:  # noqa: BLE001 - 错误要报到界面上
+                self._update_queue.put(("error", str(error)))
+
+        threading.Thread(target=check, daemon=True).start()
+
+    def _on_update_event(self, event, payload):
+        if event == "checked":
+            self._offer_update(payload)
+        elif event == "progress":
+            if self.update_button.winfo_exists():
+                self.update_button.configure(text=f"下载 {payload}%")
+        elif event == "ready":
+            self._finish_update(payload)
+        elif event == "error":
+            self._reset_update_button()
+            self._refresh_status(f"检查更新失败：{payload}", "failed")
+            messagebox.showerror("检查更新失败", payload, parent=self.root)
+
+    def _offer_update(self, update):
+        if update is None:
+            self._reset_update_button()
+            messagebox.showinfo(
+                "检查更新", f"当前 v{APP_VERSION}，没有更新的正式版本。",
+                parent=self.root)
+            return
+        if not messagebox.askyesno(
+                "发现新版本",
+                f"发现 v{update.version}（{update.size / 1024 / 1024:.1f} MB）。\n"
+                "是否下载安装包？下载后将验证 SHA256。",
+                parent=self.root):
+            self._reset_update_button()
+            return
+        self.update_button.configure(text="下载 0%")
+
+        def download():
+            from app_update import download_update
+            try:
+                path = download_update(
+                    update, current_version=APP_VERSION,
+                    progress=lambda done, total: self._update_queue.put(
+                        ("progress", int(done * 100 / total))))
+                self._update_queue.put(("ready", path))
+            except Exception as error:  # noqa: BLE001 - 错误要报到界面上
+                self._update_queue.put(("error", str(error)))
+
+        threading.Thread(target=download, daemon=True).start()
+
+    def _finish_update(self, path):
+        self._reset_update_button()
+        self._refresh_status(f"安装包已下载并通过 SHA256 校验：{path}", "ok")
+        if not getattr(sys, "frozen", False):
+            messagebox.showinfo(
+                "下载完成", f"当前从源码运行，安装包已保存到：\n{path}",
+                parent=self.root)
+            return
+        if messagebox.askyesno(
+                "准备安装", "安装包已验证。现在关闭程序并启动新版安装向导吗？",
+                parent=self.root):
+            app_dir = Path(sys.executable).parent
+            try:
+                subprocess.Popen([str(path), f"/DIR={app_dir}", "/NORESTART"])
+            except OSError as error:
+                messagebox.showerror("启动安装失败", str(error), parent=self.root)
+                return
+            self.root.destroy()
 
     # -- 关闭窗口 -----------------------------------------------------------
     def on_close(self):

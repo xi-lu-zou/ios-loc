@@ -22,7 +22,7 @@ import json
 import subprocess
 import sys
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 PMD3 = None  # 见 _pmd3_argv()：源码模式调 python -m，打包后调 exe --pymd
 
