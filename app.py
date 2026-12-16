@@ -18,7 +18,7 @@ import time
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
