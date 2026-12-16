@@ -18,7 +18,7 @@ import time
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
@@ -114,7 +114,7 @@ class Phone:
             self.status("没检测到苹果驱动，点上方按钮自动安装。")
             await asyncio.sleep(5)
             return
-        devices = await usbmux.list_devices()
+        devices = await asyncio.wait_for(usbmux.list_devices(), timeout=15)
         usb = [d for d in devices if getattr(d, "connection_type", "USB") == "USB"]
         if not usb:
             self.status("请用数据线连接 iPhone，解锁屏幕，弹出信任时点「信任」。")
@@ -122,7 +122,7 @@ class Phone:
             return
         serial = usb[0].serial
         self.status("已发现 iPhone，正在自动配对…（手机上弹出信任请点「信任」）")
-        lockdown = await create_using_usbmux(serial=serial, autopair=True)
+        lockdown = await asyncio.wait_for(create_using_usbmux(serial=serial, autopair=True), timeout=60)
         info = lockdown.all_values or {}
         self.device_name = info.get("DeviceName") or "iPhone"
         ios = info.get("ProductVersion") or ""
@@ -141,13 +141,14 @@ class Phone:
         rsd = await asyncio.wait_for(self.tunnel.aopen(), timeout=60)
         try:
             self.status("正在准备定位服务（首次会自动下载开发者镜像）…")
-            await auto_mount(rsd)
+            await asyncio.wait_for(auto_mount(rsd), timeout=300)
             async with DvtProvider(rsd) as dvt:
                 async with LocationSimulation(dvt) as loc_sim:
                     self.loc_sim = loc_sim
                     self.connected = True
                     if self.point:
                         await loc_sim.set(*self.point)
+                        self._restart_hold()
                         self.status(f"已连接 {self.device_name}，定位保持在固定点。")
                     else:
                         self.status(f"已连接 {self.device_name}，在地图上选点后点「修改定位」。")
@@ -286,15 +287,25 @@ document.getElementById('driverBtn').onclick=async()=>{
 };
 function setStatus(t){document.getElementById('status').textContent=t;}
 function showDriverBtn(show){document.getElementById('driverBtn').style.display=show?'':'none';}
+window.addEventListener('pywebviewready',async()=>{
+ const r=await window.pywebview.api.ready();setStatus(r.status);showDriverBtn(r.need_driver);});
+setInterval(async()=>{try{const r=await window.pywebview.api.ready();
+ setStatus(r.status);showDriverBtn(r.need_driver);}catch(e){}},3000);
 </script></body></html>"""
 
 
 class Api:
     def __init__(self):
         self.window = None
+        self.last_status = "正在启动…"
         self.phone = Phone(self._status)
 
+    def ready(self):
+        return {"status": self.last_status,
+                "need_driver": not driver_ready()}
+
     def _status(self, text):
+        self.last_status = text
         if self.window:
             try:
                 self.window.evaluate_js(
@@ -316,6 +327,8 @@ class Api:
             return {"ok": False, "error": f"恢复失败：{e}"}
 
     def check_update(self):
+        if self.phone.point:
+            return {"ok": False, "msg": "定位固定中，先点「恢复真实定位」再检查更新。"}
         try:
             req = urllib.request.Request(
                 "https://api.github.com/repos/xi-lu-zou/ios-loc/releases/latest",
