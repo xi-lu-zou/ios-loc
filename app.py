@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
@@ -165,6 +165,212 @@ class Phone:
                 pass
 
     # ---- 界面调用（线程安全）----
+    def set_point(self, lat, lng):
+        self.point = (float(lat), float(lng))
+        if self.loop and self.loc_sim:
+            fut = asyncio.run_coroutine_threadsafe(
+                self.loc_sim.set(*self.point), self.loop)
+            fut.result(timeout=30)
+            self._restart_hold()
+            return {"ok": True}
+        return {"ok": False, "error": "手机还没连接好，连上后会自动定位到这个点。"}
+
+    def _restart_hold(self):
+        async def hold():
+            while self.point and self.loc_sim:
+                await asyncio.sleep(10)
+                try:
+                    await self.loc_sim.set(*self.point)
+                except Exception:
+                    break
+        if self._hold_task:
+            self._hold_task.cancel()
+        self._hold_task = asyncio.run_coroutine_threadsafe(hold(), self.loop)
+
+    def clear(self):
+        self.point = None
+        if self._hold_task:
+            self._hold_task.cancel()
+            self._hold_task = None
+        if self.loop and self.loc_sim:
+            fut = asyncio.run_coroutine_threadsafe(self.loc_sim.clear(), self.loop)
+            fut.result(timeout=30)
+            return {"ok": True}
+        return {"ok": False, "error": "手机还没连接好。"}
+
+
+# ---------------- 界面 ----------------
+
+HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
+<title>定位助手</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;display:flex;flex-direction:column;overflow:hidden;
+font-family:"Microsoft YaHei",sans-serif;background:#0b120e;color:#e8f5ec}
+#top{padding:12px 16px;display:flex;gap:10px;align-items:center;background:#101a14;border-bottom:1px solid #1e3327}
+#top h1{font-size:20px;margin:0;flex:1}#top h1 span{color:#00ff41}
+button{padding:11px 18px;border:0;border-radius:10px;font-weight:700;font-size:15px;cursor:pointer;background:#22382a;color:#e8f5ec}
+button.primary{background:#00ff41;color:#04140a}button.danger{background:#ff5252;color:#fff}
+button:disabled{opacity:.45;cursor:not-allowed}
+#steps{display:flex;gap:8px;padding:12px 16px;background:#0e1711}
+.step{flex:1;text-align:center;padding:9px;border-radius:10px;background:#101a14;color:#8aa896;font-size:14px}
+.step.on{background:#00ff41;color:#04140a;font-weight:700}
+.step.done{background:#22382a;color:#e8f5ec}
+#panel{flex:1;display:flex;flex-direction:column;min-height:0}
+.center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
+.center .big{font-size:22px;font-weight:700}
+.center p{color:#a9c4b2;line-height:1.7;margin:0;max-width:560px}
+#q{width:min(560px,92vw);padding:14px 16px;border-radius:12px;border:1px solid #1e3327;
+background:#101a14;color:#e8f5ec;font-size:17px;text-align:center}
+#results{width:min(560px,92vw);background:#101a14;border:1px solid #1e3327;border-radius:12px;overflow:hidden;display:none;text-align:left}
+#results div{padding:11px 14px;cursor:pointer;border-bottom:1px solid #16241b;font-size:14px}
+#results div:hover{background:#16241b}
+#mapWrap{flex:1;display:none;flex-direction:column;min-height:0}
+#map{flex:1;min-height:0;background:#0b120e}
+#bar{padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#101a14;border-top:1px solid #1e3327}
+#point{color:#a9c4b2;font-size:14px;flex:1;min-width:220px}
+#status{padding:9px 16px;color:#a9c4b2;background:#0e1711;font-size:14px;border-top:1px solid #16241b}
+#driverBtn{display:none;background:#ffd166;color:#241a00}
+.spin{width:34px;height:34px;border:4px solid #22382a;border-top-color:#00ff41;border-radius:50%;animation:r 1s linear infinite}
+@keyframes r{to{transform:rotate(360deg)}}
+</style></head><body>
+<div id="top"><h1>定位<span>助手</span></h1>
+<button id="driverBtn">自动安装苹果驱动</button>
+<button id="updateBtn">检查更新</button></div>
+<div id="steps">
+<div class="step on" id="s1">1 连接手机</div>
+<div class="step" id="s2">2 输入地址 / 邮编</div>
+<div class="step" id="s3">3 地图选点定位</div></div>
+<div id="panel">
+ <div class="center" id="connectPane">
+  <div class="spin"></div>
+  <div class="big" id="connectTitle">正在检查连接…</div>
+  <p id="connectHint">用数据线连接 iPhone，解锁屏幕，弹出信任时点「信任」。</p>
+ </div>
+ <div class="center" id="searchPane" style="display:none">
+  <div class="big">输入地址或邮编</div>
+  <p>全球都能搜。搜到后地图会直接打开到那个位置，再点选具体位置。</p>
+  <input id="q" placeholder="例如：SW1A 1AA / 东京塔 / 10001">
+  <button id="searchBtn" class="primary">搜索</button>
+  <div id="results"></div>
+  <button id="skipBtn">不搜了，直接打开地图自己找</button>
+ </div>
+ <div id="mapWrap">
+  <div id="map"></div>
+  <div id="bar">
+   <div id="point">在地图上点一个位置。</div>
+   <button id="backBtn">重新搜索</button>
+   <button id="setBtn" class="primary" disabled>修改定位</button>
+   <button id="clearBtn" class="danger">恢复真实定位</button>
+  </div>
+ </div>
+</div>
+<div id="status">正在启动…</div>
+<script>
+let map=null,marker=null,sel=null,connected=false,lastStatus='';
+function setStatus(t){document.getElementById('status').textContent=t;}
+function showDriverBtn(show){document.getElementById('driverBtn').style.display=show?'':'none';}
+function setStep(n){[1,2,3].forEach(i=>{
+ const el=document.getElementById('s'+i);
+ el.className='step'+(i===n?' on':(i<n?' done':''));});}
+function showPane(name){
+ document.getElementById('connectPane').style.display=name==='connect'?'flex':'none';
+ document.getElementById('searchPane').style.display=name==='search'?'flex':'none';
+ document.getElementById('mapWrap').style.display=name==='map'?'flex':'none';
+ setStep(name==='connect'?1:(name==='search'?2:3));
+}
+function ensureMap(){
+ if(map)return;
+ map=L.map('map',{zoomControl:true}).setView([30.5,114.3],5);
+ L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  {maxZoom:19,keepBuffer:1,updateWhenIdle:true,attribution:'Esri World Imagery'}).addTo(map);
+ L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+  {maxZoom:19,keepBuffer:1,updateWhenIdle:true}).addTo(map);
+ map.on('click',e=>pick(e.latlng.lat,e.latlng.lng));
+}
+function openMap(lat,lng,label,zoom){
+ showPane('map');ensureMap();
+ setTimeout(()=>{map.invalidateSize();
+  if(lat!==undefined){map.setView([lat,lng],zoom||17);pick(lat,lng,label);}
+ },60);
+}
+function pick(lat,lng,label){
+ sel={lat,lng};
+ if(marker)marker.setLatLng([lat,lng]);else marker=L.marker([lat,lng]).addTo(map);
+ document.getElementById('point').textContent=(label?label+'　':'')+lat.toFixed(6)+', '+lng.toFixed(6);
+ document.getElementById('setBtn').disabled=false;
+}
+async function search(){
+ const q=document.getElementById('q').value.trim();if(!q)return;
+ const box=document.getElementById('results');box.style.display='block';
+ box.innerHTML='<div>搜索中…</div>';
+ try{
+  const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=zh&q='+encodeURIComponent(q));
+  const data=await r.json();
+  if(!data.length){box.innerHTML='<div>没找到，换个写法试试（地址写全一点，或只填邮编）。</div>';return;}
+  box.innerHTML='';
+  data.forEach(d=>{
+   const div=document.createElement('div');div.textContent=d.display_name;
+   div.onclick=()=>openMap(+d.lat,+d.lon,d.display_name.split(',')[0],17);
+   box.appendChild(div);});
+ }catch(e){box.innerHTML='<div>搜索失败，检查网络后重试。</div>';}
+}
+document.getElementById('searchBtn').onclick=search;
+document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')search();});
+document.getElementById('skipBtn').onclick=()=>openMap();
+document.getElementById('backBtn').onclick=()=>showPane('search');
+document.getElementById('setBtn').onclick=async()=>{
+ if(!sel)return;
+ const r=await window.pywebview.api.set_point(sel.lat,sel.lng);
+ setStatus(r.ok?'定位已修改并固定。不点「恢复真实定位」，位置不会变。':r.error);
+};
+document.getElementById('clearBtn').onclick=async()=>{
+ const r=await window.pywebview.api.clear_point();
+ setStatus(r.ok?'已恢复真实定位。':r.error);
+};
+document.getElementById('updateBtn').onclick=async()=>{
+ document.getElementById('updateBtn').disabled=true;
+ const r=await window.pywebview.api.check_update();
+ setStatus(r.msg);
+ document.getElementById('updateBtn').disabled=false;
+};
+document.getElementById('driverBtn').onclick=async()=>{
+ document.getElementById('driverBtn').disabled=true;
+ await window.pywebview.api.install_driver();
+};
+async function poll(){
+ try{
+  const r=await window.pywebview.api.ready();
+  if(r.status!==lastStatus){lastStatus=r.status;setStatus(r.status);
+   document.getElementById('connectTitle').textContent=r.status;}
+  showDriverBtn(r.need_driver);
+  if(r.connected&&!connected){connected=true;showPane('search');
+   document.getElementById('q').focus();}
+  if(!r.connected&&connected){connected=false;showPane('connect');}
+ }catch(e){}
+}
+window.addEventListener('pywebviewready',poll);
+setInterval(poll,2000);
+</script></body></html>"""
+
+
+class Api:
+    def __init__(self):
+        self.window = None
+        self.last_status = "正在启动…"
+        self.phone = Phone(self._status)
+
+    def ready(self):
+        return {"status": self.last_status,
+                "need_driver": not driver_ready(),
+                "connected": self.phone.connected}
+
+    def _status(self, text):
+        # 只记状态，由界面轮询来取；绝不在后台线程直接操作窗口（会卡死）
+        self.last_status = text
+
     def set_point(self, lat, lng):
         self.point = (float(lat), float(lng))
         if self.loop and self.loc_sim:
