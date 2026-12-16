@@ -15,10 +15,11 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
@@ -289,8 +290,10 @@ function setStatus(t){document.getElementById('status').textContent=t;}
 function showDriverBtn(show){document.getElementById('driverBtn').style.display=show?'':'none';}
 window.addEventListener('pywebviewready',async()=>{
  const r=await window.pywebview.api.ready();setStatus(r.status);showDriverBtn(r.need_driver);});
+let lastStatus='';
 setInterval(async()=>{try{const r=await window.pywebview.api.ready();
- setStatus(r.status);showDriverBtn(r.need_driver);}catch(e){}},3000);
+ if(r.status!==lastStatus){lastStatus=r.status;setStatus(r.status);}
+ showDriverBtn(r.need_driver);}catch(e){}},3000);
 </script></body></html>"""
 
 
@@ -329,36 +332,49 @@ class Api:
     def check_update(self):
         if self.phone.point:
             return {"ok": False, "msg": "定位固定中，先点「恢复真实定位」再检查更新。"}
+        self._status("正在检查更新…")
         try:
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *a, **k):
+                    return None
+            opener = urllib.request.build_opener(NoRedirect)
             req = urllib.request.Request(
-                "https://api.github.com/repos/xi-lu-zou/ios-loc/releases/latest",
+                "https://github.com/xi-lu-zou/ios-loc/releases/latest",
                 headers={"User-Agent": "loc-assistant"})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                data = json.load(r)
-            latest = (data.get("tag_name") or "").lstrip("v")
+            try:
+                opener.open(req, timeout=20)
+                latest = ""
+            except urllib.error.HTTPError as e:
+                loc = e.headers.get("Location", "")
+                latest = loc.rstrip("/").split("/")[-1].lstrip("v")
             def vt(v):
                 return tuple(int(x) for x in v.split(".") if x.isdigit())
             if not latest or vt(latest) <= vt(VERSION):
+                self._status(f"已经是最新版（{VERSION}）。")
                 return {"ok": True, "msg": f"已经是最新版（{VERSION}）。"}
-            asset = next((a for a in data.get("assets", [])
-                          if a["name"].endswith("-Setup.exe")), None)
-            if not asset:
-                return {"ok": False, "msg": "发现新版但没找到安装包，稍后再试。"}
             self._status(f"发现新版 {latest}，正在下载…")
             dest = os.path.join(os.environ.get("TEMP", "."),
                                 f"loc-assistant-{latest}-Setup.exe")
-            req = urllib.request.Request(asset["browser_download_url"],
-                                         headers={"User-Agent": "loc-assistant"})
+            req = urllib.request.Request(
+                "https://github.com/xi-lu-zou/ios-loc/releases/latest/download/-Setup.exe",
+                headers={"User-Agent": "loc-assistant"})
             with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+                total = int(r.headers.get("Content-Length") or 0)
+                done = 0
                 while True:
                     chunk = r.read(1 << 20)
                     if not chunk:
                         break
                     f.write(chunk)
+                    done += len(chunk)
+                    if total:
+                        self._status(f"正在下载新版 {latest}… {done * 100 // total}%")
             subprocess.Popen([dest])
+            self._status(f"新版 {latest} 已下载，安装向导已打开。")
             return {"ok": True,
                     "msg": f"新版 {latest} 已下载，安装向导已打开，装完重新打开软件即可。"}
         except Exception as e:
+            self._status(f"检查更新失败：{e}")
             return {"ok": False, "msg": f"检查更新失败：{e}"}
 
     def install_driver(self):
