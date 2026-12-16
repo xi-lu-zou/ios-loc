@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.1.1"
+VERSION = "2.2.0"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
@@ -245,9 +245,16 @@ background:#101a14;color:#e8f5ec;font-size:17px;text-align:center}
 <div class="step" id="s3">3 地图选点定位</div></div>
 <div id="panel">
  <div class="center" id="connectPane">
-  <div class="spin"></div>
-  <div class="big" id="connectTitle">正在检查连接…</div>
-  <p id="connectHint">用数据线连接 iPhone，解锁屏幕，弹出信任时点「信任」。</p>
+  <div class="big">使用指南</div>
+  <p style="text-align:left">
+  1. 用数据线把 iPhone 连到电脑，解锁屏幕，弹出「信任此电脑」时点信任。<br>
+  2. 手机需打开开发者模式：设置 → 隐私与安全性 → 开发者模式（没开过的话连接时会提示）。<br>
+  3. 点下面「连接手机」，等提示已连接。<br>
+  4. 输入地址或邮编搜索，地图打开后点选具体位置。<br>
+  5. 点「修改定位」后位置固定；不点「恢复真实定位」，位置不会变。<br>
+  6. 定位期间保持数据线连接，不要关软件。</p>
+  <button id="connectBtn" class="primary" style="font-size:18px;padding:14px 34px">连接手机</button>
+  <div id="connectTitle" style="color:#a9c4b2"></div>
  </div>
  <div class="center" id="searchPane" style="display:none">
   <div class="big">输入地址或邮编</div>
@@ -317,6 +324,11 @@ async function search(){
    box.appendChild(div);});
  }catch(e){box.innerHTML='<div>搜索失败，检查网络后重试。</div>';}
 }
+document.getElementById('connectBtn').onclick=async()=>{
+ document.getElementById('connectBtn').disabled=true;
+ document.getElementById('connectBtn').textContent='正在连接…';
+ await window.pywebview.api.start_connect();
+};
 document.getElementById('searchBtn').onclick=search;
 document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')search();});
 document.getElementById('skipBtn').onclick=()=>openMap();
@@ -359,8 +371,16 @@ setInterval(poll,2000);
 class Api:
     def __init__(self):
         self.window = None
-        self.last_status = "正在启动…"
+        self.last_status = "先看使用指南，准备好后点「连接手机」。"
+        self._started = False
         self.phone = Phone(self._status)
+
+    def start_connect(self):
+        if not self._started:
+            self._started = True
+            self._status("正在检查连接…")
+            self.phone.start()
+        return {"ok": True}
 
     def ready(self):
         return {"status": self.last_status,
@@ -451,9 +471,16 @@ background:#101a14;color:#e8f5ec;font-size:17px;text-align:center}
 <div class="step" id="s3">3 地图选点定位</div></div>
 <div id="panel">
  <div class="center" id="connectPane">
-  <div class="spin"></div>
-  <div class="big" id="connectTitle">正在检查连接…</div>
-  <p id="connectHint">用数据线连接 iPhone，解锁屏幕，弹出信任时点「信任」。</p>
+  <div class="big">使用指南</div>
+  <p style="text-align:left">
+  1. 用数据线把 iPhone 连到电脑，解锁屏幕，弹出「信任此电脑」时点信任。<br>
+  2. 手机需打开开发者模式：设置 → 隐私与安全性 → 开发者模式（没开过的话连接时会提示）。<br>
+  3. 点下面「连接手机」，等提示已连接。<br>
+  4. 输入地址或邮编搜索，地图打开后点选具体位置。<br>
+  5. 点「修改定位」后位置固定；不点「恢复真实定位」，位置不会变。<br>
+  6. 定位期间保持数据线连接，不要关软件。</p>
+  <button id="connectBtn" class="primary" style="font-size:18px;padding:14px 34px">连接手机</button>
+  <div id="connectTitle" style="color:#a9c4b2"></div>
  </div>
  <div class="center" id="searchPane" style="display:none">
   <div class="big">输入地址或邮编</div>
@@ -523,6 +550,11 @@ async function search(){
    box.appendChild(div);});
  }catch(e){box.innerHTML='<div>搜索失败，检查网络后重试。</div>';}
 }
+document.getElementById('connectBtn').onclick=async()=>{
+ document.getElementById('connectBtn').disabled=true;
+ document.getElementById('connectBtn').textContent='正在连接…';
+ await window.pywebview.api.start_connect();
+};
 document.getElementById('searchBtn').onclick=search;
 document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')search();});
 document.getElementById('skipBtn').onclick=()=>openMap();
@@ -565,8 +597,16 @@ setInterval(poll,2000);
 class Api:
     def __init__(self):
         self.window = None
-        self.last_status = "正在启动…"
+        self.last_status = "先看使用指南，准备好后点「连接手机」。"
+        self._started = False
         self.phone = Phone(self._status)
+
+    def start_connect(self):
+        if not self._started:
+            self._started = True
+            self._status("正在检查连接…")
+            self.phone.start()
+        return {"ok": True}
 
     def ready(self):
         return {"status": self.last_status,
@@ -660,8 +700,7 @@ def main():
     def boot():
         time.sleep(1)
         if not driver_ready():
-            api._status("没检测到苹果驱动，点上方「自动安装苹果驱动」，装好后插上 iPhone。")
-        api.phone.start()
+            api._status("没检测到苹果驱动，先点上方「自动安装苹果驱动」，装好后再连接手机。")
 
     threading.Thread(target=boot, daemon=True).start()
     webview.start()
