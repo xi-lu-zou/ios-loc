@@ -1,36 +1,20 @@
-#define MyAppName "定位助手"
-#ifndef MyBuildDir
-  #define MyBuildDir "dist\DingWeiZhuShou"
-#endif
-#ifndef MyInstallerDir
-  #define MyInstallerDir "dist\installer"
-#endif
-#define MyAppVersion GetStringFileInfo(MyBuildDir + "\定位助手.exe", "ProductVersion")
-#define MyAppPublisher "定位助手"
-#define MyAppExeName "定位助手.exe"
-
 [Setup]
-AppId={{3D4A518F-1113-49F3-A1CE-253F81C0C169}
-AppName={#MyAppName}
-AppVersion={#MyAppVersion}
-AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\{#MyAppName}
-DefaultGroupName={#MyAppName}
-OutputDir={#MyInstallerDir}
+AppName=定位助手
+AppVersion=2.0.0
+DefaultDirName={autopf}\LocAssistant
+DefaultGroupName=定位助手
+OutputDir=dist\installer
 OutputBaseFilename=定位助手-Setup
-Compression=lzma
+Compression=lzma2
 SolidCompression=yes
-PrivilegesRequired=admin
-ArchitecturesInstallIn64BitMode=x64
-WizardStyle=modern
+ArchitecturesInstallIn64BitMode=x64compatible
 
 [Files]
-Source: "{#MyBuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\loc-assistant\*"; DestDir: "{app}"; Flags: recursesubdirs
 
 [Icons]
-Name: "{autodesktop}\定位助手"; Filename: "{app}\{#MyAppExeName}"; Parameters: "map"; WorkingDir: "{app}"
-Name: "{group}\定位助手（地图模式）"; Filename: "{app}\{#MyAppExeName}"; Parameters: "map"; WorkingDir: "{app}"
-Name: "{group}\定位助手（命令行）"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
+Name: "{group}\定位助手"; Filename: "{app}\loc-assistant.exe"
+Name: "{autodesktop}\定位助手"; Filename: "{app}\loc-assistant.exe"
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "map"; Description: "打开地图模式"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\loc-assistant.exe"; Description: "打开定位助手"; Flags: nowait postinstall skipifsilent

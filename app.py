@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""定位助手：一个软件改 iPhone 定位。
+
+- 卫星地图（Esri World Imagery + 地名标注），全球任意位置
+- 输入地址或邮编搜索（OpenStreetMap Nominatim），也可直接在地图上点选
+- 点「修改定位」后位置固定保持；不点「恢复真实定位」就不变
+- 连接全自动：检测苹果驱动，缺失时自动从苹果官网下载安装；
+  自动配对、自动挂载开发者镜像、自动建隧道
+"""
+import asyncio
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+APP_NAME = "定位助手"
+VERSION = "2.0.0"
+ITUNES_URL = "https://www.apple.com/itunes/download/win64"
+
+
+# ---------------- 苹果驱动检测与自动安装 ----------------
+
+def driver_ready():
+    """苹果移动设备驱动是否就绪：usbmux 端口 27015 能连上即就绪。"""
+    try:
+        with socket.create_connection(("127.0.0.1", 27015), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def install_driver(progress):
+    """从苹果官网下载 iTunes 安装包并安装（只为装驱动）。"""
+    progress("正在从苹果官网下载驱动安装包…")
+    dest = os.path.join(os.environ.get("TEMP", "."), "iTunes64Setup.exe")
+    req = urllib.request.Request(ITUNES_URL, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+            done += len(chunk)
+            if total:
+                progress(f"正在下载苹果驱动… {done * 100 // total}%")
+    progress("下载完成，正在安装驱动（可能弹出系统确认，点「是」）…")
+    # 静默安装；失败则打开安装向导让用户点下一步
+    rc = subprocess.run([dest, "/quiet", "/norestart"],
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
+    if rc != 0:
+        progress("静默安装没成功，已打开安装向导，请点下一步装完。")
+        subprocess.Popen([dest])
+    for _ in range(60):
+        if driver_ready():
+            progress("苹果驱动已就绪，插上 iPhone 就能用了。")
+            return True
+        time.sleep(2)
+    progress("驱动还没就绪，装完后重新打开本软件试试。")
+    return False
+
+
+# ---------------- iPhone 连接与定位保持 ----------------
+
+class Phone:
+    """一条常驻连接：隧道 + DVT 定位服务。set 后每 10 秒重推保持固定，
+    只有 clear()（用户点恢复）才清除。"""
+
+    def __init__(self, status):
+        self.status = status          # 回调：把状态文字推给界面
+        self.loop = None
+        self.thread = None
+        self.loc_sim = None
+        self.tunnel = None
+        self.point = None             # (lat, lng) 当前固定点
+        self.device_name = ""
+        self.connected = False
+        self._hold_task = None
+
+    def start(self):
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        self.loop.run_until_complete(self._supervise())
+
+    async def _supervise(self):
+        while True:
+            try:
+                await self._connect_and_serve()
+            except Exception as e:
+                self.connected = False
+                self.loc_sim = None
+                self.status(f"连接断开：{e}，正在重试…")
+            await asyncio.sleep(3)
+
+    async def _connect_and_serve(self):
+        from pymobiledevice3 import usbmux
+        from pymobiledevice3.lockdown import create_using_usbmux
+        from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
+        from pymobiledevice3.services.mobile_image_mounter import auto_mount
+        from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
+        from pymobiledevice3.services.dvt.instruments.location_simulation import (
+            LocationSimulation)
+
+        if not driver_ready():
+            self.status("没检测到苹果驱动，点上方按钮自动安装。")
+            await asyncio.sleep(5)
+            return
+        devices = await usbmux.list_devices()
+        usb = [d for d in devices if getattr(d, "connection_type", "USB") == "USB"]
+        if not usb:
+            self.status("请用数据线连接 iPhone，解锁屏幕，弹出信任时点「信任」。")
+            await asyncio.sleep(3)
+            return
+        serial = usb[0].serial
+        self.status("已发现 iPhone，正在自动配对…（手机上弹出信任请点「信任」）")
+        lockdown = await create_using_usbmux(serial=serial, autopair=True)
+        info = lockdown.all_values or {}
+        self.device_name = info.get("DeviceName") or "iPhone"
+        ios = info.get("ProductVersion") or ""
+        if not await lockdown.get_developer_mode_status():
+            self.status("需要打开开发者模式：设置 → 隐私与安全性 → 开发者模式 → 打开并重启手机。")
+            try:
+                from pymobiledevice3.services.amfi import AmfiService
+                await AmfiService(lockdown).reveal_developer_mode_option_in_ui()
+            except Exception:
+                pass
+            await asyncio.sleep(5)
+            return
+        self.status(f"正在连接 {self.device_name}（iOS {ios}）…")
+        self.tunnel = UserspaceRsdTunnel(serial=serial, autopair=True,
+                                         remotepairing_fallback=False)
+        rsd = await asyncio.wait_for(self.tunnel.aopen(), timeout=60)
+        try:
+            self.status("正在准备定位服务（首次会自动下载开发者镜像）…")
+            await auto_mount(rsd)
+            async with DvtProvider(rsd) as dvt:
+                async with LocationSimulation(dvt) as loc_sim:
+                    self.loc_sim = loc_sim
+                    self.connected = True
+                    if self.point:
+                        await loc_sim.set(*self.point)
+                        self.status(f"已连接 {self.device_name}，定位保持在固定点。")
+                    else:
+                        self.status(f"已连接 {self.device_name}，在地图上选点后点「修改定位」。")
+                    # 常驻：保持连接，定位点由 set_point/clear 控制
+                    while True:
+                        await asyncio.sleep(3600)
+        finally:
+            self.connected = False
+            self.loc_sim = None
+            try:
+                await self.tunnel.aclose()
+            except Exception:
+                pass
+
+    # ---- 界面调用（线程安全）----
+    def set_point(self, lat, lng):
+        self.point = (float(lat), float(lng))
+        if self.loop and self.loc_sim:
+            fut = asyncio.run_coroutine_threadsafe(
+                self.loc_sim.set(*self.point), self.loop)
+            fut.result(timeout=30)
+            self._restart_hold()
+            return {"ok": True}
+        return {"ok": False, "error": "手机还没连接好，连上后会自动定位到这个点。"}
+
+    def _restart_hold(self):
+        async def hold():
+            while self.point and self.loc_sim:
+                await asyncio.sleep(10)
+                try:
+                    await self.loc_sim.set(*self.point)
+                except Exception:
+                    break
+        if self._hold_task:
+            self._hold_task.cancel()
+        self._hold_task = asyncio.run_coroutine_threadsafe(hold(), self.loop)
+
+    def clear(self):
+        self.point = None
+        if self._hold_task:
+            self._hold_task.cancel()
+            self._hold_task = None
+        if self.loop and self.loc_sim:
+            fut = asyncio.run_coroutine_threadsafe(self.loc_sim.clear(), self.loop)
+            fut.result(timeout=30)
+            return {"ok": True}
+        return {"ok": False, "error": "手机还没连接好。"}
+
+
+# ---------------- 界面 ----------------
+
+HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
+<title>定位助手</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:"Microsoft YaHei",sans-serif;background:#0b120e;color:#e8f5ec}
+#top{padding:12px 16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#101a14;border-bottom:1px solid #1e3327}
+#top h1{font-size:20px;margin:0 8px 0 0}#top h1 span{color:#00ff41}
+#q{flex:1;min-width:260px;padding:11px 14px;border-radius:10px;border:1px solid #1e3327;background:#0b120e;color:#e8f5ec;font-size:15px}
+button{padding:11px 18px;border:0;border-radius:10px;font-weight:700;font-size:15px;cursor:pointer;background:#22382a;color:#e8f5ec}
+button.primary{background:#00ff41;color:#04140a}button.danger{background:#ff5252;color:#fff}
+button:disabled{opacity:.45;cursor:not-allowed}
+#status{padding:9px 16px;color:#a9c4b2;background:#0e1711;font-size:14px}
+#results{position:absolute;z-index:1000;left:16px;top:118px;width:min(520px,92vw);background:#101a14;border:1px solid #1e3327;border-radius:12px;overflow:hidden;display:none}
+#results div{padding:11px 14px;cursor:pointer;border-bottom:1px solid #16241b;font-size:14px}
+#results div:hover{background:#16241b}
+#map{height:calc(100vh - 150px)}
+#bar{padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#101a14;border-top:1px solid #1e3327}
+#point{color:#a9c4b2;font-size:14px;flex:1;min-width:220px}
+#driverBtn{display:none;background:#ffd166;color:#241a00}
+</style></head><body>
+<div id="top"><h1>定位<span>助手</span></h1>
+<input id="q" placeholder="输入地址或邮编，全球都能搜，例如：SW1A 1AA / 东京塔 / 10001">
+<button id="searchBtn">搜索</button>
+<button id="driverBtn">自动安装苹果驱动</button></div>
+<div id="status">正在启动…</div>
+<div id="results"></div>
+<div id="map"></div>
+<div id="bar">
+<div id="point">在地图上点一个位置，或先搜索地址/邮编。</div>
+<button id="setBtn" class="primary" disabled>修改定位</button>
+<button id="clearBtn" class="danger">恢复真实定位</button>
+</div>
+<script>
+const map=L.map('map').setView([30.5,114.3],5);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+ {maxZoom:19,attribution:'Esri World Imagery'}).addTo(map);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+ {maxZoom:19}).addTo(map);
+let marker=null,sel=null;
+function pick(lat,lng,label){
+ sel={lat,lng};
+ if(marker)marker.setLatLng([lat,lng]);else marker=L.marker([lat,lng]).addTo(map);
+ document.getElementById('point').textContent=(label?label+'　':'')+lat.toFixed(6)+', '+lng.toFixed(6);
+ document.getElementById('setBtn').disabled=false;
+}
+map.on('click',e=>pick(e.latlng.lat,e.latlng.lng));
+async function search(){
+ const q=document.getElementById('q').value.trim();if(!q)return;
+ const box=document.getElementById('results');box.style.display='block';
+ box.innerHTML='<div>搜索中…</div>';
+ try{
+  const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=zh&q='+encodeURIComponent(q));
+  const data=await r.json();
+  if(!data.length){box.innerHTML='<div>没找到，换个写法试试（地址写全一点，或只填邮编）。</div>';return;}
+  box.innerHTML='';
+  data.forEach(d=>{
+   const div=document.createElement('div');div.textContent=d.display_name;
+   div.onclick=()=>{box.style.display='none';
+    map.setView([+d.lat,+d.lon],Math.max(16,map.getZoom()));
+    pick(+d.lat,+d.lon,d.display_name.split(',')[0]);};
+   box.appendChild(div);});
+ }catch(e){box.innerHTML='<div>搜索失败，检查网络后重试。</div>';}
+}
+document.getElementById('searchBtn').onclick=search;
+document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')search();});
+document.getElementById('setBtn').onclick=async()=>{
+ if(!sel)return;
+ const r=await window.pywebview.api.set_point(sel.lat,sel.lng);
+ setStatus(r.ok?'定位已修改并固定。不点「恢复真实定位」，位置不会变。':r.error);
+};
+document.getElementById('clearBtn').onclick=async()=>{
+ const r=await window.pywebview.api.clear_point();
+ setStatus(r.ok?'已恢复真实定位。':r.error);
+};
+document.getElementById('driverBtn').onclick=async()=>{
+ document.getElementById('driverBtn').disabled=true;
+ await window.pywebview.api.install_driver();
+};
+function setStatus(t){document.getElementById('status').textContent=t;}
+function showDriverBtn(show){document.getElementById('driverBtn').style.display=show?'':'none';}
+</script></body></html>"""
+
+
+class Api:
+    def __init__(self):
+        self.window = None
+        self.phone = Phone(self._status)
+
+    def _status(self, text):
+        if self.window:
+            try:
+                self.window.evaluate_js(
+                    f"setStatus({json.dumps(text, ensure_ascii=False)});"
+                    f"showDriverBtn({str(not driver_ready()).lower()});")
+            except Exception:
+                pass
+
+    def set_point(self, lat, lng):
+        try:
+            return self.phone.set_point(lat, lng)
+        except Exception as e:
+            return {"ok": False, "error": f"修改失败：{e}"}
+
+    def clear_point(self):
+        try:
+            return self.phone.clear()
+        except Exception as e:
+            return {"ok": False, "error": f"恢复失败：{e}"}
+
+    def install_driver(self):
+        threading.Thread(target=lambda: install_driver(self._status),
+                         daemon=True).start()
+        return {"ok": True}
+
+
+def main():
+    import webview
+    api = Api()
+    window = webview.create_window(f"{APP_NAME} {VERSION}", html=HTML,
+                                   js_api=api, width=1180, height=820,
+                                   min_size=(900, 640))
+    api.window = window
+
+    def boot():
+        time.sleep(1)
+        if not driver_ready():
+            api._status("没检测到苹果驱动，点上方「自动安装苹果驱动」，装好后插上 iPhone。")
+        api.phone.start()
+
+    threading.Thread(target=boot, daemon=True).start()
+    webview.start()
+
+
+if __name__ == "__main__":
+    main()
