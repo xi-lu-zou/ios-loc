@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.2.1"
+VERSION = "2.3.1"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
@@ -436,7 +436,8 @@ async function poll(){
  try{
   const r=await window.pywebview.api.ready();
   if(r.status!==lastStatus){lastStatus=r.status;setStatus(r.status);
-   document.getElementById('connectTitle').textContent=r.status;}
+   document.getElementById('connectTitle').textContent=r.status;
+   if(/已经是最新版|正在自动安装|检查更新失败|下载不完整/.test(r.status))toast(r.status);}
   showDriverBtn(r.need_driver);
   if(r.need_driver)document.getElementById('driverBtn').disabled=false;
   if(r.connected&&!connected){connected=true;
@@ -553,8 +554,14 @@ class Api:
                     pass
                 self._status("新版下载不完整，已删掉残缺文件，再点一次检查更新重试。")
                 return
-            subprocess.Popen([dest])
-            self._status(f"新版 {latest} 已下载，安装向导已打开，装完重新打开软件即可。")
+            # 全自动安装：静默装，不弹向导不用点下一步。先把状态给界面
+            # 留几秒显示，再退出本程序让安装包能替换文件；装完安装包
+            # 会自动重新打开新版（installer.iss 的 postinstall 不跳过静默）。
+            self._status(f"新版 {latest} 已下载，正在自动安装，软件会自动关闭并重新打开…")
+            subprocess.Popen([dest, "/VERYSILENT", "/SUPPRESSMSGBOXES",
+                              "/NORESTART", "/CLOSEAPPLICATIONS"])
+            time.sleep(3)
+            os._exit(0)
         except Exception as e:
             self._status(f"检查更新失败：{e}")
         finally:
