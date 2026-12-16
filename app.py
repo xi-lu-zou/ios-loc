@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.0.5"
+VERSION = "2.1.0"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
@@ -206,48 +206,102 @@ HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
-*{box-sizing:border-box}html,body{height:100%}body{margin:0;display:flex;flex-direction:column;overflow:hidden;font-family:"Microsoft YaHei",sans-serif;background:#0b120e;color:#e8f5ec}
-#top{padding:12px 16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#101a14;border-bottom:1px solid #1e3327}
-#top h1{font-size:20px;margin:0 8px 0 0}#top h1 span{color:#00ff41}
-#q{flex:1;min-width:260px;padding:11px 14px;border-radius:10px;border:1px solid #1e3327;background:#0b120e;color:#e8f5ec;font-size:15px}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;display:flex;flex-direction:column;overflow:hidden;
+font-family:"Microsoft YaHei",sans-serif;background:#0b120e;color:#e8f5ec}
+#top{padding:12px 16px;display:flex;gap:10px;align-items:center;background:#101a14;border-bottom:1px solid #1e3327}
+#top h1{font-size:20px;margin:0;flex:1}#top h1 span{color:#00ff41}
 button{padding:11px 18px;border:0;border-radius:10px;font-weight:700;font-size:15px;cursor:pointer;background:#22382a;color:#e8f5ec}
 button.primary{background:#00ff41;color:#04140a}button.danger{background:#ff5252;color:#fff}
 button:disabled{opacity:.45;cursor:not-allowed}
-#status{padding:9px 16px;color:#a9c4b2;background:#0e1711;font-size:14px}
-#results{position:absolute;z-index:1000;left:16px;top:118px;width:min(520px,92vw);background:#101a14;border:1px solid #1e3327;border-radius:12px;overflow:hidden;display:none}
+#steps{display:flex;gap:8px;padding:12px 16px;background:#0e1711}
+.step{flex:1;text-align:center;padding:9px;border-radius:10px;background:#101a14;color:#8aa896;font-size:14px}
+.step.on{background:#00ff41;color:#04140a;font-weight:700}
+.step.done{background:#22382a;color:#e8f5ec}
+#panel{flex:1;display:flex;flex-direction:column;min-height:0}
+.center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
+.center .big{font-size:22px;font-weight:700}
+.center p{color:#a9c4b2;line-height:1.7;margin:0;max-width:560px}
+#q{width:min(560px,92vw);padding:14px 16px;border-radius:12px;border:1px solid #1e3327;
+background:#101a14;color:#e8f5ec;font-size:17px;text-align:center}
+#results{width:min(560px,92vw);background:#101a14;border:1px solid #1e3327;border-radius:12px;overflow:hidden;display:none;text-align:left}
 #results div{padding:11px 14px;cursor:pointer;border-bottom:1px solid #16241b;font-size:14px}
 #results div:hover{background:#16241b}
-#map{flex:1;min-height:0}
+#mapWrap{flex:1;display:none;flex-direction:column;min-height:0}
+#map{flex:1;min-height:0;background:#0b120e}
 #bar{padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#101a14;border-top:1px solid #1e3327}
 #point{color:#a9c4b2;font-size:14px;flex:1;min-width:220px}
+#status{padding:9px 16px;color:#a9c4b2;background:#0e1711;font-size:14px;border-top:1px solid #16241b}
 #driverBtn{display:none;background:#ffd166;color:#241a00}
+.spin{width:34px;height:34px;border:4px solid #22382a;border-top-color:#00ff41;border-radius:50%;animation:r 1s linear infinite}
+@keyframes r{to{transform:rotate(360deg)}}
 </style></head><body>
 <div id="top"><h1>定位<span>助手</span></h1>
-<input id="q" placeholder="输入地址或邮编，全球都能搜，例如：SW1A 1AA / 东京塔 / 10001">
-<button id="searchBtn">搜索</button>
-<button id="driverBtn">自动安装苹果驱动</button><button id="updateBtn">检查更新</button></div>
-<div id="status">正在启动…</div>
-<div id="results"></div>
-<div id="map"></div>
-<div id="bar">
-<div id="point">在地图上点一个位置，或先搜索地址/邮编。</div>
-<button id="setBtn" class="primary" disabled>修改定位</button>
-<button id="clearBtn" class="danger">恢复真实定位</button>
+<button id="driverBtn">自动安装苹果驱动</button>
+<button id="updateBtn">检查更新</button></div>
+<div id="steps">
+<div class="step on" id="s1">1 连接手机</div>
+<div class="step" id="s2">2 输入地址 / 邮编</div>
+<div class="step" id="s3">3 地图选点定位</div></div>
+<div id="panel">
+ <div class="center" id="connectPane">
+  <div class="spin"></div>
+  <div class="big" id="connectTitle">正在检查连接…</div>
+  <p id="connectHint">用数据线连接 iPhone，解锁屏幕，弹出信任时点「信任」。</p>
+ </div>
+ <div class="center" id="searchPane" style="display:none">
+  <div class="big">输入地址或邮编</div>
+  <p>全球都能搜。搜到后地图会直接打开到那个位置，再点选具体位置。</p>
+  <input id="q" placeholder="例如：SW1A 1AA / 东京塔 / 10001">
+  <button id="searchBtn" class="primary">搜索</button>
+  <div id="results"></div>
+  <button id="skipBtn">不搜了，直接打开地图自己找</button>
+ </div>
+ <div id="mapWrap">
+  <div id="map"></div>
+  <div id="bar">
+   <div id="point">在地图上点一个位置。</div>
+   <button id="backBtn">重新搜索</button>
+   <button id="setBtn" class="primary" disabled>修改定位</button>
+   <button id="clearBtn" class="danger">恢复真实定位</button>
+  </div>
+ </div>
 </div>
+<div id="status">正在启动…</div>
 <script>
-const map=L.map('map').setView([30.5,114.3],5);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
- {maxZoom:19,attribution:'Esri World Imagery'}).addTo(map);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
- {maxZoom:19}).addTo(map);
-let marker=null,sel=null;
+let map=null,marker=null,sel=null,connected=false,lastStatus='';
+function setStatus(t){document.getElementById('status').textContent=t;}
+function showDriverBtn(show){document.getElementById('driverBtn').style.display=show?'':'none';}
+function setStep(n){[1,2,3].forEach(i=>{
+ const el=document.getElementById('s'+i);
+ el.className='step'+(i===n?' on':(i<n?' done':''));});}
+function showPane(name){
+ document.getElementById('connectPane').style.display=name==='connect'?'flex':'none';
+ document.getElementById('searchPane').style.display=name==='search'?'flex':'none';
+ document.getElementById('mapWrap').style.display=name==='map'?'flex':'none';
+ setStep(name==='connect'?1:(name==='search'?2:3));
+}
+function ensureMap(){
+ if(map)return;
+ map=L.map('map',{zoomControl:true}).setView([30.5,114.3],5);
+ L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  {maxZoom:19,keepBuffer:1,updateWhenIdle:true,attribution:'Esri World Imagery'}).addTo(map);
+ L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+  {maxZoom:19,keepBuffer:1,updateWhenIdle:true}).addTo(map);
+ map.on('click',e=>pick(e.latlng.lat,e.latlng.lng));
+}
+function openMap(lat,lng,label,zoom){
+ showPane('map');ensureMap();
+ setTimeout(()=>{map.invalidateSize();
+  if(lat!==undefined){map.setView([lat,lng],zoom||17);pick(lat,lng,label);}
+ },60);
+}
 function pick(lat,lng,label){
  sel={lat,lng};
  if(marker)marker.setLatLng([lat,lng]);else marker=L.marker([lat,lng]).addTo(map);
  document.getElementById('point').textContent=(label?label+'　':'')+lat.toFixed(6)+', '+lng.toFixed(6);
  document.getElementById('setBtn').disabled=false;
 }
-map.on('click',e=>pick(e.latlng.lat,e.latlng.lng));
 async function search(){
  const q=document.getElementById('q').value.trim();if(!q)return;
  const box=document.getElementById('results');box.style.display='block';
@@ -259,14 +313,14 @@ async function search(){
   box.innerHTML='';
   data.forEach(d=>{
    const div=document.createElement('div');div.textContent=d.display_name;
-   div.onclick=()=>{box.style.display='none';
-    map.setView([+d.lat,+d.lon],Math.max(16,map.getZoom()));
-    pick(+d.lat,+d.lon,d.display_name.split(',')[0]);};
+   div.onclick=()=>openMap(+d.lat,+d.lon,d.display_name.split(',')[0],17);
    box.appendChild(div);});
  }catch(e){box.innerHTML='<div>搜索失败，检查网络后重试。</div>';}
 }
 document.getElementById('searchBtn').onclick=search;
 document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')search();});
+document.getElementById('skipBtn').onclick=()=>openMap();
+document.getElementById('backBtn').onclick=()=>showPane('search');
 document.getElementById('setBtn').onclick=async()=>{
  if(!sel)return;
  const r=await window.pywebview.api.set_point(sel.lat,sel.lng);
@@ -286,14 +340,19 @@ document.getElementById('driverBtn').onclick=async()=>{
  document.getElementById('driverBtn').disabled=true;
  await window.pywebview.api.install_driver();
 };
-function setStatus(t){document.getElementById('status').textContent=t;}
-function showDriverBtn(show){document.getElementById('driverBtn').style.display=show?'':'none';}
-window.addEventListener('pywebviewready',async()=>{
- const r=await window.pywebview.api.ready();setStatus(r.status);showDriverBtn(r.need_driver);});
-let lastStatus='';
-setInterval(async()=>{try{const r=await window.pywebview.api.ready();
- if(r.status!==lastStatus){lastStatus=r.status;setStatus(r.status);}
- showDriverBtn(r.need_driver);}catch(e){}},3000);
+async function poll(){
+ try{
+  const r=await window.pywebview.api.ready();
+  if(r.status!==lastStatus){lastStatus=r.status;setStatus(r.status);
+   document.getElementById('connectTitle').textContent=r.status;}
+  showDriverBtn(r.need_driver);
+  if(r.connected&&!connected){connected=true;showPane('search');
+   document.getElementById('q').focus();}
+  if(!r.connected&&connected){connected=false;showPane('connect');}
+ }catch(e){}
+}
+window.addEventListener('pywebviewready',poll);
+setInterval(poll,2000);
 </script></body></html>"""
 
 
@@ -305,7 +364,8 @@ class Api:
 
     def ready(self):
         return {"status": self.last_status,
-                "need_driver": not driver_ready()}
+                "need_driver": not driver_ready(),
+                "connected": self.phone.connected}
 
     def _status(self, text):
         self.last_status = text
