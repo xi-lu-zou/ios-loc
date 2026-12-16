@@ -18,7 +18,7 @@ import time
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
@@ -204,7 +204,7 @@ HTML = r"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:"Microsoft YaHei",sans-serif;background:#0b120e;color:#e8f5ec}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;display:flex;flex-direction:column;overflow:hidden;font-family:"Microsoft YaHei",sans-serif;background:#0b120e;color:#e8f5ec}
 #top{padding:12px 16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#101a14;border-bottom:1px solid #1e3327}
 #top h1{font-size:20px;margin:0 8px 0 0}#top h1 span{color:#00ff41}
 #q{flex:1;min-width:260px;padding:11px 14px;border-radius:10px;border:1px solid #1e3327;background:#0b120e;color:#e8f5ec;font-size:15px}
@@ -215,7 +215,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 #results{position:absolute;z-index:1000;left:16px;top:118px;width:min(520px,92vw);background:#101a14;border:1px solid #1e3327;border-radius:12px;overflow:hidden;display:none}
 #results div{padding:11px 14px;cursor:pointer;border-bottom:1px solid #16241b;font-size:14px}
 #results div:hover{background:#16241b}
-#map{height:calc(100vh - 150px)}
+#map{flex:1;min-height:0}
 #bar{padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:#101a14;border-top:1px solid #1e3327}
 #point{color:#a9c4b2;font-size:14px;flex:1;min-width:220px}
 #driverBtn{display:none;background:#ffd166;color:#241a00}

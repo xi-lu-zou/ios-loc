@@ -2,7 +2,7 @@
 from PyInstaller.utils.hooks import collect_all
 
 datas, binaries, hiddenimports = [], [], []
-for pkg in ("pymobiledevice3", "webview"):
+for pkg in ("pymobiledevice3", "webview", "pytun_pmd3"):
     d, b, h = collect_all(pkg)
     datas += d; binaries += b; hiddenimports += h
 
