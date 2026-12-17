@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.3.2"
+VERSION = "2.3.3"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
@@ -167,7 +167,12 @@ class Phone:
         rsd = await asyncio.wait_for(self.tunnel.aopen(), timeout=45)
         try:
             self.status("正在准备定位服务（首次会自动下载开发者镜像）…")
-            await asyncio.wait_for(auto_mount(rsd), timeout=300)
+            try:
+                await asyncio.wait_for(auto_mount(rsd), timeout=300)
+            except Exception as e:
+                # 镜像已挂载不是错误（快乐跑步挂过就会这样），直接继续
+                if "already mounted" not in str(e).lower():
+                    raise
             async with DvtProvider(rsd) as dvt:
                 async with LocationSimulation(dvt) as loc_sim:
                     self.loc_sim = loc_sim

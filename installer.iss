@@ -1,6 +1,6 @@
 [Setup]
 AppName=定位助手
-AppVersion=2.3.2
+AppVersion=2.3.3
 DefaultDirName={autopf}\LocAssistant
 DefaultGroupName=定位助手
 OutputDir=dist\installer
