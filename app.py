@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.3.1"
+VERSION = "2.3.2"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
@@ -140,22 +140,31 @@ class Phone:
         self._broken = False
         self.status("已发现 iPhone，正在自动配对…（手机上弹出信任请点「信任」）")
         lockdown = await asyncio.wait_for(create_using_usbmux(serial=serial, autopair=True), timeout=60)
-        info = lockdown.all_values or {}
-        self.device_name = info.get("DeviceName") or "iPhone"
-        ios = info.get("ProductVersion") or ""
-        if not await lockdown.get_developer_mode_status():
-            self.status("需要打开开发者模式：设置 → 隐私与安全性 → 开发者模式 → 打开并重启手机。")
+        try:
+            info = lockdown.all_values or {}
+            self.device_name = info.get("DeviceName") or "iPhone"
+            ios = info.get("ProductVersion") or ""
+            dev_mode = await lockdown.get_developer_mode_status()
+            if not dev_mode:
+                self.status("需要打开开发者模式：设置 → 隐私与安全性 → 开发者模式 → 打开并重启手机。")
+                try:
+                    from pymobiledevice3.services.amfi import AmfiService
+                    await AmfiService(lockdown).reveal_developer_mode_option_in_ui()
+                except Exception:
+                    pass
+                await asyncio.sleep(5)
+                return
+        finally:
+            # 建隧道前必须关掉 lockdown 连接，否则隧道会一直卡住
+            # （快乐跑步就是先关再建隧道，所以它能连、这边卡）
             try:
-                from pymobiledevice3.services.amfi import AmfiService
-                await AmfiService(lockdown).reveal_developer_mode_option_in_ui()
+                await lockdown.close()
             except Exception:
                 pass
-            await asyncio.sleep(5)
-            return
-        self.status(f"正在连接 {self.device_name}（iOS {ios}）…")
-        self.tunnel = UserspaceRsdTunnel(serial=serial, autopair=True,
+        self.status(f"正在连接 {self.device_name}（iOS {ios}），建立隧道中…")
+        self.tunnel = UserspaceRsdTunnel(serial=serial,
                                          remotepairing_fallback=False)
-        rsd = await asyncio.wait_for(self.tunnel.aopen(), timeout=60)
+        rsd = await asyncio.wait_for(self.tunnel.aopen(), timeout=45)
         try:
             self.status("正在准备定位服务（首次会自动下载开发者镜像）…")
             await asyncio.wait_for(auto_mount(rsd), timeout=300)
