@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 APP_NAME = "定位助手"
-VERSION = "2.3.3"
+VERSION = "2.3.4"
 ITUNES_URL = "https://www.apple.com/itunes/download/win64"
 
 
@@ -114,7 +114,16 @@ class Phone:
             except Exception as e:
                 self.connected = False
                 self.loc_sim = None
-                self.status(f"连接断开：{e}，正在重试…")
+                msg = str(e).lower()
+                if "pair" in msg or "trust" in msg or "denied" in msg:
+                    hint = "配对没成功：解锁手机，弹出「信任此电脑」时点信任"
+                elif isinstance(e, asyncio.TimeoutError):
+                    hint = "连接超时：换根数据线或换个 USB 口再试"
+                elif "developer" in msg:
+                    hint = "开发者模式没开：设置 → 隐私与安全性 → 开发者模式"
+                else:
+                    hint = str(e)
+                self.status(f"连接断开：{hint}，正在重试…")
             await asyncio.sleep(3)
 
     async def _connect_and_serve(self):
@@ -161,10 +170,25 @@ class Phone:
                 await lockdown.close()
             except Exception:
                 pass
+        try:
+            major_minor = tuple(int(x) for x in ios.split(".")[:2])
+        except Exception:
+            major_minor = (99, 0)
+        if major_minor < (17, 4):
+            self.status(f"这台 iPhone 是 iOS {ios}，改定位需要 iOS 17.4 或更新版本，请先升级系统。")
+            await asyncio.sleep(10)
+            return
         self.status(f"正在连接 {self.device_name}（iOS {ios}），建立隧道中…")
         self.tunnel = UserspaceRsdTunnel(serial=serial,
                                          remotepairing_fallback=False)
-        rsd = await asyncio.wait_for(self.tunnel.aopen(), timeout=45)
+        try:
+            rsd = await asyncio.wait_for(self.tunnel.aopen(), timeout=45)
+        except Exception:
+            try:
+                await self.tunnel.aclose()
+            except Exception:
+                pass
+            raise
         try:
             self.status("正在准备定位服务（首次会自动下载开发者镜像）…")
             try:
